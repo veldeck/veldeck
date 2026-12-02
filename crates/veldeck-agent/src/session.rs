@@ -14,7 +14,9 @@ use veldeck_wire::{
     spawn_mux,
 };
 
+use crate::caddy::handle_caddy_stream;
 use crate::capability::{capability_denied_error, is_stream_allowed};
+use crate::compose::handle_compose_stream;
 use crate::config::AgentConfig;
 use crate::files::handle_file_stream;
 use crate::metrics::{MetricsSampler, collect_host_info};
@@ -115,6 +117,13 @@ pub async fn run_session_once(
         server_peer.public_key, config.capability_mode
     );
 
+    // Notify external A/B update supervisor (if configured) that this binary booted and connected.
+    if let Ok(marker_path) = std::env::var("VELDECK_HEALTH_MARKER")
+        && !marker_path.trim().is_empty()
+    {
+        let _ = std::fs::write(marker_path, format!("{AGENT_VERSION}\n"));
+    }
+
     let (mux_handle, mut incoming, mux_driver) = spawn_mux(noise_stream, MuxMode::Client);
 
     // Perform enrollment handshake if an enrollment token was provided.
@@ -147,6 +156,7 @@ pub async fn run_session_once(
     }
 
     let local_mode = config.capability_mode;
+    let allowed_roots = config.allowed_compose_roots.clone();
     while let Some(stream_res) = incoming.accept().await {
         let (header, stream) = match stream_res {
             Ok(pair) => pair,
@@ -176,7 +186,16 @@ pub async fn run_session_once(
             StreamKind::File => {
                 tokio::spawn(handle_file_stream(stream));
             }
-            StreamKind::Compose | StreamKind::CaddyRo | StreamKind::Unspecified => {
+            StreamKind::Compose => {
+                let roots = allowed_roots.clone();
+                tokio::spawn(async move {
+                    handle_compose_stream(stream, local_mode, &roots).await;
+                });
+            }
+            StreamKind::CaddyRo => {
+                tokio::spawn(handle_caddy_stream(stream, local_mode));
+            }
+            StreamKind::Unspecified => {
                 tokio::spawn(send_not_implemented(stream, kind));
             }
         }
@@ -244,6 +263,24 @@ async fn send_capability_denied(mut stream: MuxStream, mode: CapabilityMode, kin
                 &mut stream,
                 &FileResponse {
                     result: Some(file_response::Result::Error(err)),
+                },
+            )
+            .await;
+        }
+        StreamKind::Compose => {
+            let _ = write_proto_frame(
+                &mut stream,
+                &veldeck_proto::v1::ComposeResponse {
+                    result: Some(veldeck_proto::v1::compose_response::Result::Error(err)),
+                },
+            )
+            .await;
+        }
+        StreamKind::CaddyRo => {
+            let _ = write_proto_frame(
+                &mut stream,
+                &veldeck_proto::v1::CaddyResponse {
+                    result: Some(veldeck_proto::v1::caddy_response::Result::Error(err)),
                 },
             )
             .await;

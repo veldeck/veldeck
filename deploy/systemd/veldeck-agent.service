@@ -1,0 +1,19 @@
+[Unit]
+Description=Veldeck Reverse-Tunnel Agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/veldeck-agent.env
+RuntimeDirectory=veldeck-agent
+Environment=VELDECK_HEALTH_MARKER=/run/veldeck-agent/healthy
+ExecStart=/opt/veldeck/current/veldeck-agent
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+ProtectSystem=full
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

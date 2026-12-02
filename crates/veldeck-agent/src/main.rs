@@ -1,7 +1,9 @@
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use veldeck_agent::config::{AgentConfig, ConfigError, load_or_create_identity};
 use veldeck_agent::session::run_agent_loop;
+use veldeck_agent::updater::stage_ab_update;
 
 // Single-threaded Tokio runtime prevents per-core worker stack bloat on high-core hosts,
 // keeping idle VmRSS well under the 10 MB budget.
@@ -9,7 +11,31 @@ use veldeck_agent::session::run_agent_loop;
 async fn main() -> ExitCode {
     let _ = rustls::crypto::ring::default_provider().install_default();
 
-    let config = match AgentConfig::from_args_and_env() {
+    let raw_args: Vec<String> = std::env::args().skip(1).collect();
+    if raw_args.first().map(String::as_str) == Some("stage-update") {
+        if raw_args.len() != 4 {
+            eprintln!(
+                "Usage: veldeck-agent stage-update <install_root> <candidate_binary> <expected_sha256>"
+            );
+            return ExitCode::from(2);
+        }
+        return match stage_ab_update(
+            &PathBuf::from(&raw_args[1]),
+            &PathBuf::from(&raw_args[2]),
+            &raw_args[3],
+        ) {
+            Ok(slot) => {
+                println!("staged verified update into {slot}");
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("error: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+
+    let config = match AgentConfig::parse_from(&raw_args) {
         Ok(cfg) => cfg,
         Err(ConfigError::HelpRequested) => {
             println!("{}", AgentConfig::usage());

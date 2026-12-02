@@ -1,6 +1,9 @@
+pub mod caddy;
 pub mod capability;
+pub mod compose;
 pub mod config;
 pub mod files;
 pub mod metrics;
 pub mod pty;
 pub mod session;
+pub mod updater;

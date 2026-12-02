@@ -167,13 +167,133 @@ message FileReadResponse {
 message FileWriteRequest {
   string path = 1;
   bytes content = 2;
-  // Optional optimistic lock: if non-empty, write fails with FILE_CONFLICT if
-  // the current file hash differs.
   string expected_sha256 = 3;
 }
 
 message FileWriteResponse {
   string new_sha256 = 1;
+}
+
+// Declarative Compose operations on STREAM_KIND_COMPOSE (requires container or full mode).
+message ComposeRequest {
+  oneof op {
+    ComposeListProjectsRequest list_projects = 1;
+    ComposeActionRequest action = 2;
+    ComposeApplyRequest apply = 3;
+    GitHistoryRequest git_history = 4;
+    GitRollbackRequest git_rollback = 5;
+  }
+}
+
+message ComposeResponse {
+  oneof result {
+    ComposeListProjectsResponse list_projects = 1;
+    CommandOutputResponse command_output = 2;
+    ApplyConfigResponse apply = 3;
+    GitHistoryResponse git_history = 4;
+    ErrorResponse error = 99;
+  }
+}
+
+message ComposeListProjectsRequest {}
+
+message ComposeProjectInfo {
+  string name = 1;
+  string project_dir = 2;
+  string compose_file = 3;
+  bool has_git = 4;
+}
+
+message ComposeListProjectsResponse {
+  repeated ComposeProjectInfo projects = 1;
+}
+
+message ComposeActionRequest {
+  string project_dir = 1;
+  // Allowlisted action: "ps" | "logs" | "pull" | "up" | "down" | "restart" | "config"
+  string action = 2;
+  uint32 tail_lines = 3;
+}
+
+message ComposeApplyRequest {
+  string project_dir = 1;
+  string content = 2;
+  string expected_sha256 = 3;
+  bool dry_run_only = 4;
+  bool run_up = 5;
+  string commit_message = 6;
+}
+
+message CommandOutputResponse {
+  int32 exit_code = 1;
+  string stdout = 2;
+  string stderr = 3;
+}
+
+message ApplyConfigResponse {
+  bool validated = 1;
+  bool applied = 2;
+  string new_sha256 = 3;
+  string git_commit = 4;
+  string output = 5;
+}
+
+message GitHistoryRequest {
+  string target_path = 1;
+  uint32 limit = 2;
+}
+
+message GitCommitInfo {
+  string hash = 1;
+  string author = 2;
+  int64 timestamp_unix_secs = 3;
+  string message = 4;
+}
+
+message GitHistoryResponse {
+  repeated GitCommitInfo commits = 1;
+}
+
+message GitRollbackRequest {
+  string target_path = 1;
+  string commit_hash = 2;
+  bool reload_after = 3;
+}
+
+// Caddyfile management + strictly read-only Caddy Admin API inspection on STREAM_KIND_CADDY_RO.
+message CaddyRequest {
+  oneof op {
+    CaddyStatusRequest status = 1;
+    CaddyApplyRequest apply = 2;
+  }
+}
+
+message CaddyResponse {
+  oneof result {
+    CaddyStatusResponse status = 1;
+    ApplyConfigResponse apply = 2;
+    ErrorResponse error = 99;
+  }
+}
+
+message CaddyStatusRequest {
+  string admin_addr = 1; // Defaults to "127.0.0.1:2019"
+}
+
+message CaddyStatusResponse {
+  bool reachable = 1;
+  string admin_addr = 2;
+  string upstreams_json = 3;
+  string config_summary = 4;
+}
+
+message CaddyApplyRequest {
+  string caddyfile_path = 1;
+  string content = 2;
+  string expected_sha256 = 3;
+  bool dry_run_only = 4;
+  bool reload = 5;
+  string commit_message = 6;
 }
 
 message ErrorResponse {

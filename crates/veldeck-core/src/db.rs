@@ -624,6 +624,24 @@ impl Database {
             })
             .collect())
     }
+
+    /// Perform an online consistent SQLite WAL snapshot using `VACUUM INTO`.
+    /// Never includes `master.key` (operators must back up the master key separately).
+    pub async fn create_online_backup(&self, dest_path: &Path) -> Result<u64, CoreError> {
+        if let Some(parent) = dest_path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)?;
+        }
+        if dest_path.exists() {
+            std::fs::remove_file(dest_path)?;
+        }
+        let escaped = dest_path.display().to_string().replace('\'', "''");
+        let sql = format!("VACUUM INTO '{escaped}'");
+        sqlx::query(&sql).execute(&self.pool).await?;
+        let meta = std::fs::metadata(dest_path)?;
+        Ok(meta.len())
+    }
 }
 
 pub fn now_unix_secs() -> i64 {

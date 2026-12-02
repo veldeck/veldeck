@@ -1,0 +1,22 @@
+services:
+  veldeck:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile.server
+    image: ghcr.io/veldeck/veldeck:latest
+    container_name: veldeck-server
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      VELDECK_BIND: "0.0.0.0:8080"
+      VELDECK_DATA_DIR: "/var/lib/veldeck"
+      VELDECK_PUBLIC_URL: "https://deck.example.com"
+      VELDECK_ADMIN_USER: "admin"
+      # Set VELDECK_ADMIN_PASSWORD on first boot, or inspect container logs for the generated password.
+      # Set VELDECK_MASTER_KEY to a 64-hex string if you prefer managing the vault key externally.
+    volumes:
+      - veldeck-data:/var/lib/veldeck
+
+volumes:
+  veldeck-data:

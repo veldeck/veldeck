@@ -87,6 +87,112 @@ export interface AuditLogEntry {
   created_at: number;
 }
 
+export interface ComposeProject {
+  name: string;
+  project_dir: string;
+  compose_file: string;
+  has_git: boolean;
+}
+
+export interface CommandOutput {
+  exit_code: number;
+  stdout: string;
+  stderr: string;
+}
+
+export interface ApplyConfigResult {
+  validated: boolean;
+  applied: boolean;
+  new_sha256: string;
+  git_commit: string;
+  output: string;
+}
+
+export interface GitCommit {
+  hash: string;
+  author: string;
+  timestamp_unix_secs: number;
+  message: string;
+}
+
+export interface CaddyStatus {
+  reachable: boolean;
+  admin_addr: string;
+  upstreams_json: string;
+  config_summary: string;
+}
+
+export interface CopilotFinding {
+  severity: "info" | "warn" | "critical";
+  title: string;
+  detail: string;
+}
+
+export interface CopilotProposal {
+  title: string;
+  target_path: string;
+  expected_sha256: string;
+  proposed_content: string;
+  unified_diff: string;
+  requires_mode: string;
+}
+
+export interface CopilotDiagnosis {
+  mode: string;
+  engine: string;
+  summary: string;
+  findings: CopilotFinding[];
+  proposals: CopilotProposal[];
+}
+
+export interface BackupFile {
+  filename: string;
+  size_bytes: number;
+  created_at: number;
+}
+
+export interface DesktopRuntimeConfig {
+  mode: "local" | "remote";
+  apiBaseUrl: string;
+  bearerToken?: string;
+}
+
+declare global {
+  interface Window {
+    __TAURI_INTERNALS__?: {
+      invoke?: <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
+    };
+  }
+}
+
+let runtimeBaseUrl = "";
+let runtimeBearerToken: string | null = null;
+
+export function setRuntimeConnection(baseUrl: string, bearerToken: string | null) {
+  runtimeBaseUrl = baseUrl.replace(/\/+$/, "");
+  runtimeBearerToken = bearerToken;
+}
+
+export function getRuntimeBaseUrl(): string {
+  return runtimeBaseUrl;
+}
+
+/// Automatically detects Tauri 2 desktop runtime and configures Local Mode (`127.0.0.1:<port>` + token).
+export async function initDesktopRuntimeIfPresent(): Promise<DesktopRuntimeConfig | null> {
+  const invoke = window.__TAURI_INTERNALS__?.invoke;
+  if (!invoke) return null;
+  try {
+    const cfg = await invoke<DesktopRuntimeConfig>("get_runtime_config");
+    if (cfg && cfg.apiBaseUrl) {
+      setRuntimeConnection(cfg.apiBaseUrl, cfg.bearerToken ?? null);
+      return cfg;
+    }
+  } catch {
+    // Fallback to browser same-origin mode
+  }
+  return null;
+}
+
 export class ApiError extends Error {
   code: string;
   status: number;
@@ -99,11 +205,17 @@ export class ApiError extends Error {
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(path, {
-    credentials: "include",
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+  };
+  if (runtimeBearerToken) {
+    headers["Authorization"] = `Bearer ${runtimeBearerToken}`;
+  }
+  const res = await fetch(`${runtimeBaseUrl}${path}`, {
+    credentials: runtimeBearerToken ? "omit" : "include",
     headers: {
-      "Content-Type": "application/json",
-      ...(init?.headers ?? {}),
+      ...headers,
+      ...(init?.headers as Record<string, string> | undefined),
     },
     ...init,
   });
@@ -170,10 +282,77 @@ export const api = {
         body: JSON.stringify({ path, content, expected_sha256: expectedSha256 }),
       },
     ),
+  listComposeProjects: (id: string) =>
+    request<{ projects: ComposeProject[] }>(
+      `/api/v1/nodes/${encodeURIComponent(id)}/compose/projects`,
+    ),
+  runComposeAction: (id: string, projectDir: string, action: string, tailLines = 100) =>
+    request<CommandOutput>(`/api/v1/nodes/${encodeURIComponent(id)}/compose/action`, {
+      method: "POST",
+      body: JSON.stringify({ project_dir: projectDir, action, tail_lines: tailLines }),
+    }),
+  applyCompose: (
+    id: string,
+    payload: {
+      project_dir: string;
+      content: string;
+      expected_sha256?: string;
+      dry_run_only?: boolean;
+      run_up?: boolean;
+      commit_message?: string;
+    },
+  ) =>
+    request<ApplyConfigResult>(`/api/v1/nodes/${encodeURIComponent(id)}/compose/apply`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  gitHistory: (id: string, path: string) =>
+    request<{ commits: GitCommit[] }>(
+      `/api/v1/nodes/${encodeURIComponent(id)}/git/history?path=${encodeURIComponent(path)}&limit=20`,
+    ),
+  gitRollback: (id: string, targetPath: string, commitHash: string, reloadAfter = false) =>
+    request<ApplyConfigResult>(`/api/v1/nodes/${encodeURIComponent(id)}/git/rollback`, {
+      method: "POST",
+      body: JSON.stringify({
+        target_path: targetPath,
+        commit_hash: commitHash,
+        reload_after: reloadAfter,
+      }),
+    }),
+  caddyStatus: (id: string, adminAddr = "127.0.0.1:2019") =>
+    request<CaddyStatus>(
+      `/api/v1/nodes/${encodeURIComponent(id)}/caddy/status?admin_addr=${encodeURIComponent(adminAddr)}`,
+    ),
+  applyCaddyfile: (
+    id: string,
+    payload: {
+      caddyfile_path: string;
+      content: string;
+      expected_sha256?: string;
+      dry_run_only?: boolean;
+      reload?: boolean;
+      commit_message?: string;
+    },
+  ) =>
+    request<ApplyConfigResult>(`/api/v1/nodes/${encodeURIComponent(id)}/caddy/apply`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  copilotDiagnose: (id: string, prompt: string, targetFile?: string) =>
+    request<CopilotDiagnosis>(`/api/v1/nodes/${encodeURIComponent(id)}/copilot/diagnose`, {
+      method: "POST",
+      body: JSON.stringify({ prompt, target_file: targetFile || undefined }),
+    }),
+  listBackups: () => request<{ items: BackupFile[] }>("/api/v1/backups"),
+  createBackup: () => request<BackupFile>("/api/v1/backups", { method: "POST" }),
   listAuditLogs: () => request<{ items: AuditLogEntry[] }>("/api/v1/audit-logs?limit=100"),
 };
 
 export function wsUrl(path: string): string {
+  if (runtimeBaseUrl) {
+    const wsBase = runtimeBaseUrl.replace(/^https:/, "wss:").replace(/^http:/, "ws:");
+    return `${wsBase}${path}`;
+  }
   const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
   return `${proto}//${window.location.host}${path}`;
 }

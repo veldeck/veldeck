@@ -1,5 +1,5 @@
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use veldeck_core::{CoreError, NodeService};
 use veldeck_wire::IdentityKeypair;
@@ -11,6 +11,7 @@ pub struct AppState {
     pub public_url: String,
     pub local_bearer_token: Option<String>,
     pub secure_cookie: bool,
+    pub backups_dir: PathBuf,
 }
 
 impl AppState {

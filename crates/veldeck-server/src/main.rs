@@ -53,6 +53,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         public_url: public_url.clone(),
         local_bearer_token: std::env::var("VELDECK_LOCAL_TOKEN").ok(),
         secure_cookie,
+        backups_dir: data_dir.join("backups"),
     };
 
     tracing::info!(

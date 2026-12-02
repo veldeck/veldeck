@@ -3,19 +3,27 @@ import {
   Activity,
   Check,
   Copy,
+  Database as DbIcon,
   FileCode2,
   KeyRound,
+  Layers,
   LogOut,
   Plus,
   ScrollText,
   Server,
   Shield,
+  Sparkles,
   Terminal as TerminalIcon,
 } from "lucide-react";
 import {
   api,
   ApiError,
+  formatBytes,
+  initDesktopRuntimeIfPresent,
+  setRuntimeConnection,
   type AuditLogEntry,
+  type BackupFile,
+  type DesktopRuntimeConfig,
   type EnrollTokenResponse,
   type HealthInfo,
   type NodeItem,
@@ -24,11 +32,15 @@ import {
 import { MetricsView } from "./components/MetricsView";
 import { TerminalView } from "./components/TerminalView";
 import { FilesView } from "./components/FilesView";
+import { ServicesView } from "./components/ServicesView";
+import { CopilotView } from "./components/CopilotView";
 
-type Tab = "overview" | "terminal" | "files";
-type MainView = "node" | "audit";
+type Tab = "overview" | "terminal" | "files" | "services" | "copilot";
+type MainView = "node" | "audit" | "backups";
 
 export default function App() {
+  const [desktopCfg, setDesktopCfg] = useState<DesktopRuntimeConfig | null>(null);
+  const [remoteUrlInput, setRemoteUrlInput] = useState("");
   const [user, setUser] = useState<User | null>(null);
   const [health, setHealth] = useState<HealthInfo | null>(null);
   const [authChecked, setAuthChecked] = useState(false);
@@ -43,6 +55,8 @@ export default function App() {
   const [tab, setTab] = useState<Tab>("overview");
   const [mainView, setMainView] = useState<MainView>("node");
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
+  const [backups, setBackups] = useState<BackupFile[]>([]);
+  const [backupMsg, setBackupMsg] = useState<string | null>(null);
 
   // Modals
   const [showEnroll, setShowEnroll] = useState(false);
@@ -71,15 +85,20 @@ export default function App() {
   };
 
   useEffect(() => {
-    void api.health().then(setHealth).catch(() => {});
-    void api
-      .me()
-      .then((u) => {
+    void (async () => {
+      const cfg = await initDesktopRuntimeIfPresent();
+      if (cfg) setDesktopCfg(cfg);
+      void api.health().then(setHealth).catch(() => {});
+      try {
+        const u = await api.me();
         setUser(u);
-        return refreshNodes();
-      })
-      .catch(() => setUser(null))
-      .finally(() => setAuthChecked(true));
+        await refreshNodes();
+      } catch {
+        setUser(null);
+      } finally {
+        setAuthChecked(true);
+      }
+    })();
   }, []);
 
   useEffect(() => {
@@ -89,6 +108,13 @@ export default function App() {
     }, 5000);
     return () => window.clearInterval(timer);
   }, [user, selectedId]);
+
+  const switchRemoteServer = async () => {
+    setRuntimeConnection(remoteUrlInput.trim(), null);
+    setUser(null);
+    setHealth(null);
+    void api.health().then(setHealth).catch(() => {});
+  };
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -165,6 +191,29 @@ export default function App() {
     }
   };
 
+  const openBackupsView = async () => {
+    setMainView("backups");
+    setBackupMsg(null);
+    try {
+      const res = await api.listBackups();
+      setBackups(res.items);
+    } catch {
+      setBackups([]);
+    }
+  };
+
+  const handleCreateBackup = async () => {
+    setBackupMsg(null);
+    try {
+      const created = await api.createBackup();
+      setBackupMsg(`Created online WAL snapshot: ${created.filename} (${formatBytes(created.size_bytes)})`);
+      const res = await api.listBackups();
+      setBackups(res.items);
+    } catch (err) {
+      setBackupMsg(err instanceof ApiError ? `[${err.code}] ${err.message}` : String(err));
+    }
+  };
+
   if (!authChecked) {
     return (
       <div className="flex h-full items-center justify-center bg-zinc-950 text-sm text-zinc-500">
@@ -189,6 +238,27 @@ export default function App() {
               <p className="text-xs text-zinc-400">Ultra-lightweight Rust Server Deck</p>
             </div>
           </div>
+
+          {desktopCfg && (
+            <div className="space-y-1.5 rounded border border-zinc-800 bg-zinc-950 p-2.5 text-[11px]">
+              <div className="text-zinc-400">Desktop Remote Server URL (optional):</div>
+              <div className="flex gap-1.5">
+                <input
+                  value={remoteUrlInput}
+                  onChange={(e) => setRemoteUrlInput(e.target.value)}
+                  placeholder="https://deck.example.com"
+                  className="flex-1 rounded border border-zinc-700 bg-zinc-900 px-2 py-1 font-mono text-xs"
+                />
+                <button
+                  type="button"
+                  onClick={() => void switchRemoteServer()}
+                  className="rounded bg-zinc-800 px-2 py-1 text-zinc-200 hover:bg-zinc-700"
+                >
+                  Use
+                </button>
+              </div>
+            </div>
+          )}
 
           {loginError && (
             <div className="rounded border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-300">
@@ -247,7 +317,7 @@ export default function App() {
             <span className="font-semibold tracking-tight">Veldeck</span>
           </div>
           <span className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[10px] text-zinc-400">
-            v{health?.version ?? "0.1.0"}
+            {desktopCfg ? desktopCfg.mode : `v${health?.version ?? "0.1.0"}`}
           </span>
         </div>
 
@@ -316,17 +386,30 @@ export default function App() {
 
         <div className="space-y-1 border-t border-zinc-800 p-2">
           {user.role === "admin" && (
-            <button
-              onClick={() => void openAuditView()}
-              className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs ${
-                mainView === "audit"
-                  ? "bg-zinc-800 text-zinc-100"
-                  : "text-zinc-400 hover:bg-zinc-800/50"
-              }`}
-            >
-              <ScrollText className="h-3.5 w-3.5" />
-              Audit Logs
-            </button>
+            <>
+              <button
+                onClick={() => void openBackupsView()}
+                className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs ${
+                  mainView === "backups"
+                    ? "bg-zinc-800 text-zinc-100"
+                    : "text-zinc-400 hover:bg-zinc-800/50"
+                }`}
+              >
+                <DbIcon className="h-3.5 w-3.5" />
+                Backups
+              </button>
+              <button
+                onClick={() => void openAuditView()}
+                className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs ${
+                  mainView === "audit"
+                    ? "bg-zinc-800 text-zinc-100"
+                    : "text-zinc-400 hover:bg-zinc-800/50"
+                }`}
+              >
+                <ScrollText className="h-3.5 w-3.5" />
+                Audit Logs
+              </button>
+            </>
           )}
           <div className="flex items-center justify-between px-2.5 py-1.5 text-xs text-zinc-400">
             <span className="flex items-center gap-1.5 truncate">
@@ -346,7 +429,59 @@ export default function App() {
 
       {/* Main content */}
       <main className="flex flex-1 flex-col overflow-hidden">
-        {mainView === "audit" ? (
+        {mainView === "backups" ? (
+          <div className="flex-1 space-y-4 overflow-y-auto p-6">
+            <div className="flex items-center justify-between">
+              <div>
+                <h2 className="text-base font-semibold">Control Plane Backups (SQLite WAL)</h2>
+                <p className="text-xs text-zinc-400">
+                  Uses SQLite <code>VACUUM INTO</code> for consistent online snapshots. Keep{" "}
+                  <code>master.key</code> backed up offline separately.
+                </p>
+              </div>
+              <button
+                onClick={() => void handleCreateBackup()}
+                className="rounded bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-500"
+              >
+                Create Online Snapshot
+              </button>
+            </div>
+            {backupMsg && (
+              <div className="rounded border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 font-mono text-xs text-emerald-300">
+                {backupMsg}
+              </div>
+            )}
+            <div className="overflow-hidden rounded-lg border border-zinc-800">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-zinc-900 text-zinc-400">
+                  <tr>
+                    <th className="px-3 py-2">Snapshot File</th>
+                    <th className="px-3 py-2">Size</th>
+                    <th className="px-3 py-2">Created</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-zinc-800 font-mono">
+                  {backups.map((b) => (
+                    <tr key={b.filename}>
+                      <td className="px-3 py-2 text-zinc-200">{b.filename}</td>
+                      <td className="px-3 py-2 text-zinc-400">{formatBytes(b.size_bytes)}</td>
+                      <td className="px-3 py-2 text-zinc-400">
+                        {new Date(b.created_at * 1000).toLocaleString()}
+                      </td>
+                    </tr>
+                  ))}
+                  {backups.length === 0 && (
+                    <tr>
+                      <td colSpan={3} className="px-3 py-6 text-center text-zinc-500">
+                        No snapshots created yet.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        ) : mainView === "audit" ? (
           <div className="flex-1 overflow-y-auto p-6">
             <h2 className="mb-4 text-base font-semibold">Audit Logs</h2>
             <div className="overflow-hidden rounded-lg border border-zinc-800">
@@ -401,6 +536,8 @@ export default function App() {
                   ["overview", "Overview", Activity],
                   ["terminal", "Terminal", TerminalIcon],
                   ["files", "Files", FileCode2],
+                  ["services", "Services", Layers],
+                  ["copilot", "AI Copilot", Sparkles],
                 ] as const
               ).map(([key, label, Icon]) => (
                 <button
@@ -434,6 +571,8 @@ export default function App() {
                 />
               )}
               {tab === "files" && <FilesView nodeId={selectedNode.id} />}
+              {tab === "services" && <ServicesView nodeId={selectedNode.id} />}
+              {tab === "copilot" && <CopilotView nodeId={selectedNode.id} />}
             </div>
           </>
         )}

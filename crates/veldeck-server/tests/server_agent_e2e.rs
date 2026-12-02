@@ -16,7 +16,11 @@ use veldeck_wire::IdentityKeypair;
 #[cfg(unix)]
 #[tokio::test]
 async fn real_agent_enrolls_into_real_server_and_serves_metrics_files_pty() {
-    let db = Database::connect_in_memory().await.unwrap();
+    let backup_dir = PathBuf::from(format!("/tmp/veldeck-e2e-backups-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&backup_dir);
+    let db = Database::connect(&backup_dir.join("veldeck.db"))
+        .await
+        .unwrap();
     db.ensure_bootstrap_admin("admin", "secret-pass-123")
         .await
         .unwrap();
@@ -35,6 +39,7 @@ async fn real_agent_enrolls_into_real_server_and_serves_metrics_files_pty() {
         public_url: format!("http://{addr}"),
         local_bearer_token: Some(local_token.clone()),
         secure_cookie: false,
+        backups_dir: backup_dir.clone(),
     };
 
     let app = build_router(state.clone());
@@ -137,6 +142,115 @@ async fn real_agent_enrolls_into_real_server_and_serves_metrics_files_pty() {
         "expected PTY marker over Axum WS, got: {term_out:?}"
     );
 
+    // 6. Phase 2 E2E: declarative Compose apply -> Git snapshot -> update -> Git rollback + Caddyfile validate.
+    let stack_dir = PathBuf::from(format!("/tmp/veldeck-e2e-stack-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&stack_dir);
+    std::fs::create_dir_all(&stack_dir).unwrap();
+
+    let v1_compose = "services:\n  web:\n    image: caddy:2.9\n    restart: unless-stopped\n";
+    let applied_v1 = state
+        .nodes
+        .apply_compose(
+            &node_id,
+            veldeck_proto::v1::ComposeApplyRequest {
+                project_dir: stack_dir.display().to_string(),
+                content: v1_compose.into(),
+                expected_sha256: String::new(),
+                dry_run_only: false,
+                run_up: false,
+                commit_message: "initial stack v1".into(),
+            },
+        )
+        .await
+        .unwrap();
+    assert!(applied_v1.validated && applied_v1.applied);
+    assert!(!applied_v1.git_commit.is_empty());
+
+    let v2_compose = "services:\n  web:\n    image: caddy:2.10\n    restart: unless-stopped\n";
+    let applied_v2 = state
+        .nodes
+        .apply_compose(
+            &node_id,
+            veldeck_proto::v1::ComposeApplyRequest {
+                project_dir: stack_dir.display().to_string(),
+                content: v2_compose.into(),
+                expected_sha256: applied_v1.new_sha256.clone(),
+                dry_run_only: false,
+                run_up: false,
+                commit_message: "upgrade caddy to 2.10".into(),
+            },
+        )
+        .await
+        .unwrap();
+    assert!(applied_v2.applied);
+
+    let history = state
+        .nodes
+        .git_history(&node_id, &stack_dir.display().to_string(), 10)
+        .await
+        .unwrap();
+    assert!(history.len() >= 2);
+    let first_hash = history.last().unwrap().hash.clone();
+
+    let rolled = state
+        .nodes
+        .git_rollback(
+            &node_id,
+            &stack_dir.display().to_string(),
+            &first_hash,
+            false,
+        )
+        .await
+        .unwrap();
+    assert_eq!(rolled.new_sha256, applied_v1.new_sha256);
+
+    // Caddyfile validation & atomic apply + read-only status probe.
+    let caddy_path = stack_dir.join("Caddyfile");
+    let caddy_apply = state
+        .nodes
+        .apply_caddyfile(
+            &node_id,
+            veldeck_proto::v1::CaddyApplyRequest {
+                caddyfile_path: caddy_path.display().to_string(),
+                content: "example.com {\n    reverse_proxy 127.0.0.1:8080\n}\n".into(),
+                expected_sha256: String::new(),
+                dry_run_only: false,
+                reload: false,
+                commit_message: "init Caddyfile".into(),
+            },
+        )
+        .await
+        .unwrap();
+    assert!(caddy_apply.validated && caddy_apply.applied);
+
+    let caddy_st = state
+        .nodes
+        .caddy_status(&node_id, "127.0.0.1:2019")
+        .await
+        .unwrap();
+    assert_eq!(caddy_st.admin_addr, "127.0.0.1:2019");
+
+    // 7. Phase 3 E2E: AI Ops Copilot read-only diagnosis & SQLite WAL online backup.
+    let node_record = db.get_node(&node_id).await.unwrap();
+    let diag = veldeck_core::copilot::run_readonly_diagnosis(
+        &node_record,
+        Some(&snap),
+        Some((
+            &caddy_path.display().to_string(),
+            "example.com {\n    reverse_proxy 127.0.0.1:8080\n}\n",
+            &caddy_apply.new_sha256,
+        )),
+        "check reverse proxy security",
+    );
+    assert_eq!(diag.mode, "diagnostic_readonly");
+    assert_eq!(diag.proposals.len(), 1);
+
+    let backup_file = backup_dir.join("e2e-backup.db");
+    let backup_bytes = db.create_online_backup(&backup_file).await.unwrap();
+    assert!(backup_bytes > 0);
+
+    let _ = std::fs::remove_dir_all(&stack_dir);
+    let _ = std::fs::remove_dir_all(&backup_dir);
     agent_task.abort();
     server_task.abort();
 }

@@ -1,0 +1,127 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+      - "agent-v*"
+      - "server-v*"
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+jobs:
+  build-agent:
+    if: startsWith(github.ref_name, 'v') || startsWith(github.ref_name, 'agent-v')
+    name: Build static musl veldeck-agent (${{ matrix.target }})
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-musl
+            arch: amd64
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install musl-tools
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq musl-tools
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-agent-${{ matrix.target }}
+
+      - name: Build static musl veldeck-agent
+        env:
+          CC_x86_64_unknown_linux_musl: musl-gcc
+        run: cargo build --release -p veldeck-agent --target ${{ matrix.target }}
+
+      - name: Package & checksum
+        run: |
+          mkdir -p dist
+          cp target/${{ matrix.target }}/release/veldeck-agent dist/veldeck-agent-linux-${{ matrix.arch }}
+          chmod +x dist/veldeck-agent-linux-${{ matrix.arch }}
+          (cd dist && sha256sum veldeck-agent-linux-${{ matrix.arch }} > veldeck-agent-linux-${{ matrix.arch }}.sha256)
+
+      - name: Generate SLSA Build Provenance Attestation
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: "dist/veldeck-agent-linux-${{ matrix.arch }}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: agent-${{ matrix.arch }}
+          path: dist/*
+
+  build-server:
+    if: startsWith(github.ref_name, 'v') || startsWith(github.ref_name, 'server-v')
+    name: Build veldeck-server with embedded React 19 UI
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+
+      - name: Build web UI
+        working-directory: apps/web
+        run: |
+          npm ci
+          npm run typecheck
+          npm run build
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-server-x86_64
+
+      - name: Build veldeck-server
+        run: cargo build --release -p veldeck-server
+
+      - name: Package & checksum
+        run: |
+          mkdir -p dist
+          cp target/release/veldeck-server dist/veldeck-server-linux-amd64
+          chmod +x dist/veldeck-server-linux-amd64
+          (cd dist && sha256sum veldeck-server-linux-amd64 > veldeck-server-linux-amd64.sha256)
+
+      - name: Generate SLSA Build Provenance Attestation
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: "dist/veldeck-server-linux-amd64"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: server-amd64
+          path: dist/*
+
+  publish-release:
+    needs: [build-agent, build-server]
+    if: always() && (needs.build-agent.result == 'success' || needs.build-server.result == 'success') && needs.build-agent.result != 'failure' && needs.build-server.result != 'failure'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Combine SHA256SUMS
+        run: |
+          cd artifacts
+          cat *.sha256 > SHA256SUMS
+          rm -f *.sha256
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/*
+          generate_release_notes: true

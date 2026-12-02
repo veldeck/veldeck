@@ -161,3 +161,50 @@ pub fn capability_mode_to_str(mode: CapabilityMode) -> &'static str {
         CapabilityMode::Unspecified => "observer",
     }
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ComposeProjectDto {
+    pub name: String,
+    pub project_dir: String,
+    pub compose_file: String,
+    pub has_git: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CommandOutputDto {
+    pub exit_code: i32,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ApplyConfigDto {
+    pub validated: bool,
+    pub applied: bool,
+    pub new_sha256: String,
+    pub git_commit: String,
+    pub output: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GitCommitDto {
+    pub hash: String,
+    pub author: String,
+    pub timestamp_unix_secs: i64,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CaddyStatusDto {
+    pub reachable: bool,
+    pub admin_addr: String,
+    pub upstreams_json: String,
+    pub config_summary: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BackupFileDto {
+    pub filename: String,
+    pub size_bytes: u64,
+    pub created_at: i64,
+}

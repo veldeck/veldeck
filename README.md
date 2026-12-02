@@ -4,7 +4,14 @@
 
 Veldeck is an ultra-lightweight Rust control plane and reverse-tunnel agent for managing Linux hosts across cloud networks, home labs, and private subnets. Run the console as a Linux web server or a Tauri 2 desktop app. Each managed host connects either via existing SSH (zero install) or via a standalone `<10 MB` static Linux agent.
 
-**Status — Early Development / RFC Stage.** This repository holds the finalized architecture specification ([RFC-0001](docs/rfcs/RFC-0001-architecture.md)) and roadmap. Resource figures are design targets awaiting benchmarks once Phase 1 ships.
+**Status — Phase 1 Implemented (`v0.1.0-dev`).** The wire protocol (`veldeck-proto` + `veldeck-wire`), standalone `veldeck-agent`, control plane `veldeck-server` (SQLite WAL + SSH + Agent Hub), and embedded React 19 + `xterm.js` web UI are implemented and verified end-to-end. Architecture specification: [RFC-0001](docs/rfcs/RFC-0001-architecture.md).
+
+### Measured `veldeck-agent` benchmarks (`x86_64-unknown-linux-musl`)
+
+| Metric | Target | Measured (`v0.1.0`) |
+| --- | --- | --- |
+| Static musl binary size | ~5 MB | **`2.12 MiB`** (`2,225,128 bytes`, `static-pie linked, stripped`) |
+| Idle memory (`VmRSS`) | 5–10 MB | **`1.77 MiB`** (`1,808 kB`, `RssAnon: 204 kB`, `Threads: 1`) |
 
 ## Why Veldeck?
 

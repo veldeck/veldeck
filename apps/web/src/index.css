@@ -1,0 +1,17 @@
+@import "tailwindcss";
+@import "@xterm/xterm/css/xterm.css";
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+
+.xterm {
+  padding: 8px;
+}

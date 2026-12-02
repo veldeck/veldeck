@@ -1,0 +1,28 @@
+[package]
+name = "veldeck-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Veldeck control plane web server and reverse-tunnel gateway"
+
+[dependencies]
+axum.workspace = true
+bytes.workspace = true
+futures.workspace = true
+mime_guess.workspace = true
+rust-embed.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tower-http.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+veldeck-core = { path = "../veldeck-core" }
+veldeck-proto = { path = "../veldeck-proto" }
+veldeck-wire = { path = "../veldeck-wire" }
+
+[dev-dependencies]
+tokio-tungstenite = { workspace = true, features = ["connect", "handshake"] }
+veldeck-agent = { path = "../veldeck-agent" }

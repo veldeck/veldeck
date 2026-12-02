@@ -1,0 +1,47 @@
+# Rust and Cargo build artifacts
+target/
+debug/
+**/*.rs.bk
+*.pdb
+cargo-mutants/
+mutants.out*/
+rustc-ice-*.txt
+
+# SQLite local database files
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+
+# Node dependencies, package manager caches, and logs
+node_modules/
+.pnpm-store/
+.npm/
+*.log
+
+# Vite build output, caches, and test coverage
+dist/
+dist-ssr/
+.vite/
+.vite-temp/
+coverage/
+*.tsbuildinfo
+vite.config.*.timestamp-*
+
+# Local environment overrides and secrets
+.env
+.env.*
+!.env.example
+!.env.sample
+*.local
+
+# Tauri-generated schemas and mobile platform projects
+src-tauri/gen/schemas/
+src-tauri/gen/android/
+src-tauri/gen/apple/
+
+# Developer machine files
+.DS_Store
+Thumbs.db

@@ -1,0 +1,112 @@
+syntax = "proto3";
+
+package veldeck.v1;
+
+// Locally enforced agent capability mode. Control plane cannot escalate this.
+enum CapabilityMode {
+  CAPABILITY_MODE_UNSPECIFIED = 0;
+  CAPABILITY_MODE_OBSERVER = 1;
+  CAPABILITY_MODE_CONTAINER = 2;
+  CAPABILITY_MODE_FULL = 3;
+}
+
+// Exchanged inside the encrypted Noise XX handshake payload to bind the
+// ephemeral/session X25519 Noise key to a long-term Ed25519 identity key.
+message HandshakeIdentity {
+  uint32 protocol_version = 1;
+  bytes ed25519_public_key = 2;  // 32 bytes
+  bytes noise_key_signature = 3; // 64 bytes: Ed25519 sign("veldeck-noise-v1:" || x25519_pk)
+  CapabilityMode capability_mode = 4; // Set by agent; UNSPECIFIED from server
+  string software_version = 5;
+}
+
+// First logical message on the control stream when onboarding a new node.
+message EnrollRequest {
+  string enrollment_token = 1;
+  HostInfo host_info = 2;
+}
+
+message EnrollResponse {
+  bool accepted = 1;
+  string node_id = 2;
+  string error_message = 3;
+}
+
+message HostInfo {
+  string hostname = 1;
+  string os_name = 2;
+  string kernel_version = 3;
+  string arch = 4;
+  uint32 cpu_cores = 5;
+  uint64 total_memory_bytes = 6;
+}
+
+// Identifies the purpose of a newly opened Yamux logical stream.
+enum StreamKind {
+  STREAM_KIND_UNSPECIFIED = 0;
+  STREAM_KIND_CONTROL = 1;
+  STREAM_KIND_METRICS = 2;
+  STREAM_KIND_PTY = 3;
+  STREAM_KIND_FILE = 4;
+  STREAM_KIND_COMPOSE = 5;
+  STREAM_KIND_CADDY_RO = 6;
+}
+
+// Written as the first length-prefixed frame on every Yamux substream.
+message StreamHeader {
+  StreamKind kind = 1;
+  string request_id = 2;
+}
+
+// Control stream RPC envelope (extensible via oneof tags for forward/backward compatibility).
+message ControlMessage {
+  uint64 seq = 1;
+  oneof payload {
+    EnrollRequest enroll_request = 10;
+    EnrollResponse enroll_response = 11;
+    MetricsSnapshotRequest metrics_snapshot_request = 20;
+    MetricsSnapshot metrics_snapshot = 21;
+    ErrorResponse error = 99;
+  }
+}
+
+message MetricsSnapshotRequest {}
+
+message MetricsSnapshot {
+  int64 timestamp_unix_ms = 1;
+  float cpu_usage_percent = 2;
+  uint64 memory_used_bytes = 3;
+  uint64 memory_total_bytes = 4;
+  uint64 swap_used_bytes = 5;
+  uint64 swap_total_bytes = 6;
+  double load_avg_1m = 7;
+  double load_avg_5m = 8;
+  double load_avg_15m = 9;
+  uint64 uptime_secs = 10;
+  uint64 net_rx_bytes = 11;
+  uint64 net_tx_bytes = 12;
+  repeated DiskMetrics disks = 13;
+}
+
+message DiskMetrics {
+  string mount_point = 1;
+  uint64 used_bytes = 2;
+  uint64 total_bytes = 3;
+}
+
+// PTY control messages sent alongside raw terminal bytes on STREAM_KIND_PTY.
+message PtyOpenRequest {
+  uint32 cols = 1;
+  uint32 rows = 2;
+  string shell = 3; // Optional; defaults to host user's login shell
+}
+
+message PtyResize {
+  uint32 cols = 1;
+  uint32 rows = 2;
+}
+
+message ErrorResponse {
+  string code = 1;
+  string message = 2;
+}

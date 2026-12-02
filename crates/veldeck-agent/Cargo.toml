@@ -1,0 +1,28 @@
+[package]
+name = "veldeck-agent"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Ultra-lightweight reverse-tunnel Linux agent for Veldeck"
+
+[dependencies]
+futures.workspace = true
+prost.workspace = true
+rand.workspace = true
+rustls.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt", "signal", "sync", "time"] }
+tokio-tungstenite = { workspace = true, features = ["connect", "handshake", "rustls-tls-webpki-roots"] }
+veldeck-proto = { path = "../veldeck-proto" }
+veldeck-wire = { path = "../veldeck-wire", features = ["ws-tungstenite"] }
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+nix = { workspace = true, features = ["feature", "fs", "ioctl", "process", "signal", "term"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
+tokio-tungstenite = { workspace = true, features = ["handshake"] }

@@ -7,7 +7,12 @@ repository.workspace = true
 rust-version.workspace = true
 description = "Proxy-friendly Noise XX + Ed25519 E2EE transport and Yamux multiplexing for Veldeck"
 
+[features]
+default = []
+ws-tungstenite = ["dep:tokio-tungstenite", "dep:bytes"]
+
 [dependencies]
+bytes = { workspace = true, optional = true }
 ed25519-dalek.workspace = true
 futures.workspace = true
 prost.workspace = true
@@ -15,6 +20,7 @@ rand.workspace = true
 snow.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "rt", "sync", "time"] }
+tokio-tungstenite = { workspace = true, optional = true }
 tokio-util = { workspace = true, features = ["compat"] }
 veldeck-proto = { path = "../veldeck-proto" }
 yamux.workspace = true

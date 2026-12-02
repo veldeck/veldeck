@@ -3,6 +3,8 @@ pub mod error;
 pub mod identity;
 pub mod mux;
 pub mod noise;
+#[cfg(feature = "ws-tungstenite")]
+pub mod ws;
 
 pub use error::WireError;
 pub use identity::{IdentityKeypair, IdentityPublicKey};

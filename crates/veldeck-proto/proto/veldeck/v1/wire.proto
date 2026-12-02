@@ -72,6 +72,10 @@ message ControlMessage {
 
 message MetricsSnapshotRequest {}
 
+message MetricsSubscribeRequest {
+  uint32 interval_ms = 1; // Clamped locally by agent (e.g. 1000..=30000)
+}
+
 message MetricsSnapshot {
   int64 timestamp_unix_ms = 1;
   float cpu_usage_percent = 2;
@@ -94,7 +98,7 @@ message DiskMetrics {
   uint64 total_bytes = 3;
 }
 
-// PTY control messages sent alongside raw terminal bytes on STREAM_KIND_PTY.
+// PTY control and data messages on STREAM_KIND_PTY.
 message PtyOpenRequest {
   uint32 cols = 1;
   uint32 rows = 2;
@@ -104,6 +108,72 @@ message PtyOpenRequest {
 message PtyResize {
   uint32 cols = 1;
   uint32 rows = 2;
+}
+
+message PtyFrame {
+  oneof payload {
+    bytes data = 1;
+    PtyResize resize = 2;
+    int32 exit_code = 3;
+    ErrorResponse error = 4;
+  }
+}
+
+// File operations carried on STREAM_KIND_FILE (requires CAPABILITY_MODE_FULL).
+message FileRequest {
+  oneof op {
+    FileListRequest list = 1;
+    FileReadRequest read = 2;
+    FileWriteRequest write = 3;
+  }
+}
+
+message FileResponse {
+  oneof result {
+    FileListResponse list = 1;
+    FileReadResponse read = 2;
+    FileWriteResponse write = 3;
+    ErrorResponse error = 99;
+  }
+}
+
+message FileListRequest {
+  string path = 1;
+}
+
+message FileEntry {
+  string name = 1;
+  bool is_dir = 2;
+  uint64 size = 3;
+  int64 modified_unix_secs = 4;
+  uint32 mode = 5;
+}
+
+message FileListResponse {
+  repeated FileEntry entries = 1;
+}
+
+message FileReadRequest {
+  string path = 1;
+  uint64 max_bytes = 2;
+}
+
+message FileReadResponse {
+  bytes content = 1;
+  string sha256 = 2;
+  uint64 size = 3;
+}
+
+message FileWriteRequest {
+  string path = 1;
+  bytes content = 2;
+  // Optional optimistic lock: if non-empty, write fails with FILE_CONFLICT if
+  // the current file hash differs.
+  string expected_sha256 = 3;
+}
+
+message FileWriteResponse {
+  string new_sha256 = 1;
 }
 
 message ErrorResponse {

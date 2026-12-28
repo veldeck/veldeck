@@ -38,9 +38,9 @@ vite.config.*.timestamp-*
 *.local
 
 # Tauri-generated schemas and mobile platform projects
-src-tauri/gen/schemas/
-src-tauri/gen/android/
-src-tauri/gen/apple/
+**/src-tauri/gen/schemas/
+**/src-tauri/gen/android/
+**/src-tauri/gen/apple/
 
 # Developer machine files
 .DS_Store

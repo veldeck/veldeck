@@ -1,13 +1,15 @@
 import { useState } from "react";
 import { AlertTriangle, Check, Sparkles } from "lucide-react";
 import { api, ApiError, type CopilotDiagnosis, type CopilotProposal } from "../api";
+import { useI18n } from "../i18n";
 
 interface CopilotViewProps {
   nodeId: string;
 }
 
 export function CopilotView({ nodeId }: CopilotViewProps) {
-  const [prompt, setPrompt] = useState("Audit host health and security posture");
+  const { t } = useI18n();
+  const [prompt, setPrompt] = useState(() => t("copilot.defaultPrompt"));
   const [targetFile, setTargetFile] = useState("");
   const [loading, setLoading] = useState(false);
   const [diagnosis, setDiagnosis] = useState<CopilotDiagnosis | null>(null);
@@ -30,7 +32,7 @@ export function CopilotView({ nodeId }: CopilotViewProps) {
   };
 
   const approveAndApply = async (proposal: CopilotProposal) => {
-    setApplyStatus((prev) => ({ ...prev, [proposal.target_path]: "Applying…" }));
+    setApplyStatus((prev) => ({ ...prev, [proposal.target_path]: t("copilot.applying") }));
     try {
       const res = await api.writeFile(
         nodeId,
@@ -40,7 +42,7 @@ export function CopilotView({ nodeId }: CopilotViewProps) {
       );
       setApplyStatus((prev) => ({
         ...prev,
-        [proposal.target_path]: `Approved & applied atomically (sha256: ${res.new_sha256.slice(0, 12)}…)`,
+        [proposal.target_path]: t("copilot.applied", { sha: res.new_sha256.slice(0, 12) }),
       }));
     } catch (err) {
       const msg = err instanceof ApiError ? `[${err.code}] ${err.message}` : String(err);
@@ -56,25 +58,22 @@ export function CopilotView({ nodeId }: CopilotViewProps) {
       >
         <div className="flex items-center gap-2 text-sm font-semibold text-zinc-100">
           <Sparkles className="h-4 w-4 text-emerald-400" />
-          AI Ops Copilot (Read-Only Diagnosis → Diff → Human Approval)
+          {t("copilot.title")}
         </div>
-        <p className="text-xs text-zinc-400">
-          Runs strictly in the control plane (never inside the agent). Proposals require your
-          explicit approval and remain bounded by the node&apos;s local capability mode.
-        </p>
+        <p className="text-xs text-zinc-400">{t("copilot.desc")}</p>
 
         <div className="grid grid-cols-1 gap-3 md:grid-cols-12">
           <input
             value={prompt}
             onChange={(e) => setPrompt(e.target.value)}
             required
-            placeholder="Describe what you want diagnosed..."
+            placeholder={t("copilot.promptPlaceholder")}
             className="rounded border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs md:col-span-7"
           />
           <input
             value={targetFile}
             onChange={(e) => setTargetFile(e.target.value)}
-            placeholder="Optional file path (e.g. /opt/stacks/web/compose.yaml)"
+            placeholder={t("copilot.filePlaceholder")}
             className="rounded border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-xs md:col-span-3"
           />
           <button
@@ -82,7 +81,7 @@ export function CopilotView({ nodeId }: CopilotViewProps) {
             disabled={loading}
             className="rounded bg-emerald-600 px-4 py-2 text-xs font-medium text-white hover:bg-emerald-500 disabled:opacity-50 md:col-span-2"
           >
-            {loading ? "Diagnosing..." : "Diagnose"}
+            {loading ? t("copilot.diagnosing") : t("copilot.diagnose")}
           </button>
         </div>
 
@@ -100,7 +99,7 @@ export function CopilotView({ nodeId }: CopilotViewProps) {
 
           <div className="space-y-2">
             <h3 className="text-xs font-semibold uppercase tracking-wider text-zinc-500">
-              Findings ({diagnosis.findings.length})
+              {t("copilot.findings", { count: diagnosis.findings.length })}
             </h3>
             {diagnosis.findings.map((f, i) => (
               <div
@@ -127,7 +126,7 @@ export function CopilotView({ nodeId }: CopilotViewProps) {
           {diagnosis.proposals.length > 0 && (
             <div className="space-y-3">
               <h3 className="text-xs font-semibold uppercase tracking-wider text-zinc-500">
-                Proposed Changes (Approval Required)
+                {t("copilot.proposals")}
               </h3>
               {diagnosis.proposals.map((p) => (
                 <div
@@ -146,7 +145,7 @@ export function CopilotView({ nodeId }: CopilotViewProps) {
                       className="flex items-center gap-1 rounded bg-emerald-600 px-3 py-1 text-xs font-medium text-white hover:bg-emerald-500"
                     >
                       <Check className="h-3.5 w-3.5" />
-                      Approve & Apply
+                      {t("copilot.approveApply")}
                     </button>
                   </div>
                   <pre className="max-h-60 overflow-auto p-3 font-mono text-[11px]">

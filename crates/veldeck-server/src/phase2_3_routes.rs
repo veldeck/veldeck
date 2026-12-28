@@ -2,8 +2,10 @@ use std::fs;
 use std::time::UNIX_EPOCH;
 
 use axum::Json;
+use axum::body::Body;
 use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderValue, StatusCode, header};
+use axum::response::Response;
 use serde::{Deserialize, Serialize};
 use veldeck_core::CoreError;
 use veldeck_core::copilot::{
@@ -12,7 +14,8 @@ use veldeck_core::copilot::{
 use veldeck_core::db::now_unix_secs;
 use veldeck_core::models::{
     ApplyConfigDto, BackupFileDto, CaddyStatusDto, CommandOutputDto, ComposeProjectDto,
-    GitCommitDto,
+    CronJobDto, DiskUsageItemDto, DockerContainerDto, DockerImageDto, FirewallStatusDto,
+    GitCommitDto, HostSystemInfoDto, ListeningPortDto, ProcessInfoDto, SystemdUnitDto,
 };
 use veldeck_proto::v1::{CaddyApplyRequest, ComposeApplyRequest};
 
@@ -427,4 +430,719 @@ pub async fn create_backup(
             created_at: ts,
         }),
     ))
+}
+
+// --- Linux Host Ops (System Info, Processes, systemd, Listening Ports) ---
+
+pub async fn get_system_info(
+    State(state): State<AppState>,
+    _auth: AuthUser,
+    Path(node_id): Path<String>,
+) -> Result<Json<HostSystemInfoDto>, ApiError> {
+    let info = state.nodes.system_info(&node_id).await?;
+    Ok(Json(info))
+}
+
+#[derive(Deserialize)]
+pub struct ProcessesQuery {
+    pub limit: Option<usize>,
+    pub sort: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct ProcessesResponse {
+    pub items: Vec<ProcessInfoDto>,
+}
+
+pub async fn list_processes(
+    State(state): State<AppState>,
+    _auth: AuthUser,
+    Path(node_id): Path<String>,
+    Query(q): Query<ProcessesQuery>,
+) -> Result<Json<ProcessesResponse>, ApiError> {
+    let items = state
+        .nodes
+        .list_processes(
+            &node_id,
+            q.limit.unwrap_or(150),
+            q.sort.as_deref().unwrap_or("cpu"),
+        )
+        .await?;
+    Ok(Json(ProcessesResponse { items }))
+}
+
+#[derive(Deserialize)]
+pub struct SignalProcessBody {
+    pub signal: String,
+}
+
+pub async fn signal_process(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path((node_id, pid)): Path<(String, u32)>,
+    Json(req): Json<SignalProcessBody>,
+) -> Result<StatusCode, ApiError> {
+    if !auth.user.can_operate() {
+        return Err(ApiError(CoreError::Forbidden(
+            "operator or admin role required".into(),
+        )));
+    }
+    let res = state.nodes.signal_process(&node_id, pid, &req.signal).await;
+    let status_label = if res.is_ok() { "ok" } else { "error" };
+    let detail = res.as_ref().err().map(|e| e.public_message());
+    let _ = state
+        .nodes
+        .db
+        .record_audit(
+            Some(&auth.user.id),
+            Some(&node_id),
+            "process.signal",
+            Some(&format!("pid={pid} signal={}", req.signal)),
+            status_label,
+            detail.as_deref(),
+        )
+        .await;
+    res?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Serialize)]
+pub struct SystemdUnitsResponse {
+    pub items: Vec<SystemdUnitDto>,
+}
+
+pub async fn list_systemd_units(
+    State(state): State<AppState>,
+    _auth: AuthUser,
+    Path(node_id): Path<String>,
+) -> Result<Json<SystemdUnitsResponse>, ApiError> {
+    let items = state.nodes.list_systemd_units(&node_id).await?;
+    Ok(Json(SystemdUnitsResponse { items }))
+}
+
+#[derive(Deserialize)]
+pub struct SystemdActionBody {
+    pub unit: String,
+    pub action: String,
+}
+
+#[derive(Serialize)]
+pub struct SystemdActionResponse {
+    pub unit: String,
+    pub action: String,
+    pub output: String,
+}
+
+pub async fn run_systemd_action(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(node_id): Path<String>,
+    Json(req): Json<SystemdActionBody>,
+) -> Result<Json<SystemdActionResponse>, ApiError> {
+    if !auth.user.can_operate() {
+        return Err(ApiError(CoreError::Forbidden(
+            "operator or admin role required".into(),
+        )));
+    }
+    let res = state
+        .nodes
+        .systemd_action(&node_id, &req.unit, &req.action)
+        .await;
+    let status_label = if res.is_ok() { "ok" } else { "error" };
+    let detail = res.as_ref().err().map(|e| e.public_message());
+    let _ = state
+        .nodes
+        .db
+        .record_audit(
+            Some(&auth.user.id),
+            Some(&node_id),
+            &format!("systemd.{}", req.action),
+            Some(&req.unit),
+            status_label,
+            detail.as_deref(),
+        )
+        .await;
+    let output = res?;
+    Ok(Json(SystemdActionResponse {
+        unit: req.unit,
+        action: req.action,
+        output,
+    }))
+}
+
+#[derive(Deserialize)]
+pub struct SystemdLogsQuery {
+    pub unit: String,
+    pub lines: Option<u32>,
+}
+
+#[derive(Serialize)]
+pub struct SystemdLogsResponse {
+    pub unit: String,
+    pub logs: String,
+}
+
+pub async fn get_systemd_logs(
+    State(state): State<AppState>,
+    _auth: AuthUser,
+    Path(node_id): Path<String>,
+    Query(q): Query<SystemdLogsQuery>,
+) -> Result<Json<SystemdLogsResponse>, ApiError> {
+    let logs = state
+        .nodes
+        .systemd_logs(&node_id, &q.unit, q.lines.unwrap_or(100))
+        .await?;
+    Ok(Json(SystemdLogsResponse { unit: q.unit, logs }))
+}
+
+#[derive(Serialize)]
+pub struct ListeningPortsResponse {
+    pub items: Vec<ListeningPortDto>,
+}
+
+pub async fn list_listening_ports(
+    State(state): State<AppState>,
+    _auth: AuthUser,
+    Path(node_id): Path<String>,
+) -> Result<Json<ListeningPortsResponse>, ApiError> {
+    let items = state.nodes.list_listening_ports(&node_id).await?;
+    Ok(Json(ListeningPortsResponse { items }))
+}
+
+// --- Docker Container Management (SSH) ---
+
+#[derive(Serialize)]
+pub struct DockerContainersResponse {
+    pub available: bool,
+    pub items: Vec<DockerContainerDto>,
+}
+
+pub async fn list_docker_containers(
+    State(state): State<AppState>,
+    _auth: AuthUser,
+    Path(node_id): Path<String>,
+) -> Result<Json<DockerContainersResponse>, ApiError> {
+    let (available, items) = state.nodes.list_docker_containers(&node_id).await?;
+    Ok(Json(DockerContainersResponse { available, items }))
+}
+
+#[derive(Deserialize)]
+pub struct DockerActionBody {
+    pub container_id: String,
+    pub action: String,
+}
+
+#[derive(Serialize)]
+pub struct DockerActionResponse {
+    pub container_id: String,
+    pub action: String,
+    pub output: String,
+}
+
+pub async fn run_docker_action(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(node_id): Path<String>,
+    Json(req): Json<DockerActionBody>,
+) -> Result<Json<DockerActionResponse>, ApiError> {
+    if !auth.user.can_operate() {
+        return Err(ApiError(CoreError::Forbidden(
+            "operator or admin role required".into(),
+        )));
+    }
+    let res = state
+        .nodes
+        .docker_action(&node_id, &req.container_id, &req.action)
+        .await;
+    let status_label = if res.is_ok() { "ok" } else { "error" };
+    let detail = res.as_ref().err().map(|e| e.public_message());
+    let _ = state
+        .nodes
+        .db
+        .record_audit(
+            Some(&auth.user.id),
+            Some(&node_id),
+            &format!("docker.{}", req.action),
+            Some(&req.container_id),
+            status_label,
+            detail.as_deref(),
+        )
+        .await;
+    let output = res?;
+    Ok(Json(DockerActionResponse {
+        container_id: req.container_id,
+        action: req.action,
+        output,
+    }))
+}
+
+#[derive(Deserialize)]
+pub struct DockerLogsQuery {
+    pub container_id: String,
+    pub tail: Option<u32>,
+}
+
+#[derive(Serialize)]
+pub struct DockerLogsResponse {
+    pub container_id: String,
+    pub logs: String,
+}
+
+pub async fn get_docker_logs(
+    State(state): State<AppState>,
+    _auth: AuthUser,
+    Path(node_id): Path<String>,
+    Query(q): Query<DockerLogsQuery>,
+) -> Result<Json<DockerLogsResponse>, ApiError> {
+    let logs = state
+        .nodes
+        .docker_logs(&node_id, &q.container_id, q.tail.unwrap_or(200))
+        .await?;
+    Ok(Json(DockerLogsResponse {
+        container_id: q.container_id,
+        logs,
+    }))
+}
+
+// --- Disk Usage Analyzer & Extended File Ops (SFTP-style Download/Upload/Ops) ---
+
+#[derive(Deserialize)]
+pub struct DiskUsageQuery {
+    pub path: String,
+}
+
+#[derive(Serialize)]
+pub struct DiskUsageResponse {
+    pub path: String,
+    pub items: Vec<DiskUsageItemDto>,
+}
+
+pub async fn get_disk_usage(
+    State(state): State<AppState>,
+    _auth: AuthUser,
+    Path(node_id): Path<String>,
+    Query(q): Query<DiskUsageQuery>,
+) -> Result<Json<DiskUsageResponse>, ApiError> {
+    let items = state.nodes.disk_usage(&node_id, &q.path).await?;
+    Ok(Json(DiskUsageResponse { path: q.path, items }))
+}
+
+#[derive(Deserialize)]
+pub struct FileDownloadQuery {
+    pub path: String,
+}
+
+pub async fn download_file(
+    State(state): State<AppState>,
+    _auth: AuthUser,
+    Path(node_id): Path<String>,
+    Query(q): Query<FileDownloadQuery>,
+) -> Result<Response, ApiError> {
+    let bytes = state.nodes.download_file_bytes(&node_id, &q.path).await?;
+    let raw_name = q.path.rsplit('/').next().unwrap_or("download.bin");
+    let safe_name: String = raw_name
+        .chars()
+        .filter(|c| !matches!(c, '"' | '\\' | '\r' | '\n' | '/'))
+        .collect();
+    let filename = if safe_name.is_empty() {
+        "download.bin".to_string()
+    } else {
+        safe_name
+    };
+    let mut resp = Response::new(Body::from(bytes));
+    resp.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/octet-stream"),
+    );
+    if let Ok(disp) = HeaderValue::from_str(&format!("attachment; filename=\"{filename}\"")) {
+        resp.headers_mut().insert(header::CONTENT_DISPOSITION, disp);
+    }
+    Ok(resp)
+}
+
+#[derive(Deserialize)]
+pub struct UploadFileBody {
+    pub path: String,
+    pub content_base64: String,
+}
+
+#[derive(Serialize)]
+pub struct UploadFileResponse {
+    pub path: String,
+    pub sha256: String,
+    pub size: usize,
+}
+
+pub async fn upload_file(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(node_id): Path<String>,
+    Json(req): Json<UploadFileBody>,
+) -> Result<Json<UploadFileResponse>, ApiError> {
+    if !auth.user.can_operate() {
+        return Err(ApiError(CoreError::Forbidden(
+            "operator or admin role required".into(),
+        )));
+    }
+    let res = state
+        .nodes
+        .upload_file_base64(&node_id, &req.path, &req.content_base64)
+        .await;
+    let status_label = if res.is_ok() { "ok" } else { "error" };
+    let detail = res.as_ref().err().map(|e| e.public_message());
+    let _ = state
+        .nodes
+        .db
+        .record_audit(
+            Some(&auth.user.id),
+            Some(&node_id),
+            "file.upload",
+            Some(&req.path),
+            status_label,
+            detail.as_deref(),
+        )
+        .await;
+    let (sha256, size) = res?;
+    Ok(Json(UploadFileResponse {
+        path: req.path,
+        sha256,
+        size,
+    }))
+}
+
+#[derive(Deserialize)]
+pub struct FileOpBody {
+    pub op: String,
+    pub path: String,
+    pub target: Option<String>,
+}
+
+pub async fn run_file_op(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(node_id): Path<String>,
+    Json(req): Json<FileOpBody>,
+) -> Result<StatusCode, ApiError> {
+    if !auth.user.can_operate() {
+        return Err(ApiError(CoreError::Forbidden(
+            "operator or admin role required".into(),
+        )));
+    }
+    let res = state
+        .nodes
+        .file_op(&node_id, &req.op, &req.path, req.target.as_deref())
+        .await;
+    let status_label = if res.is_ok() { "ok" } else { "error" };
+    let detail = res.as_ref().err().map(|e| e.public_message());
+    let _ = state
+        .nodes
+        .db
+        .record_audit(
+            Some(&auth.user.id),
+            Some(&node_id),
+            &format!("file.{}", req.op),
+            Some(&req.path),
+            status_label,
+            detail.as_deref(),
+        )
+        .await;
+    res?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+// --- Docker Images (SSH) ---
+
+#[derive(Serialize)]
+pub struct DockerImagesResponse {
+    pub items: Vec<DockerImageDto>,
+}
+
+pub async fn list_docker_images(
+    State(state): State<AppState>,
+    _auth: AuthUser,
+    Path(node_id): Path<String>,
+) -> Result<Json<DockerImagesResponse>, ApiError> {
+    let items = state.nodes.list_docker_images(&node_id).await?;
+    Ok(Json(DockerImagesResponse { items }))
+}
+
+#[derive(Serialize)]
+pub struct ActionOutputResponse {
+    pub output: String,
+}
+
+#[derive(Deserialize, Default)]
+pub struct PruneDockerImagesBody {
+    #[serde(default)]
+    pub all: bool,
+}
+
+fn summarize_action_output(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let last_line = trimmed
+        .lines()
+        .rev()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or(trimmed)
+        .trim();
+    let clipped: String = last_line.chars().take(240).collect();
+    Some(clipped)
+}
+
+pub async fn prune_docker_images(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(node_id): Path<String>,
+    body: Option<Json<PruneDockerImagesBody>>,
+) -> Result<Json<ActionOutputResponse>, ApiError> {
+    if !auth.user.can_operate() {
+        return Err(ApiError(CoreError::Forbidden(
+            "operator or admin role required".into(),
+        )));
+    }
+    let all = body.map(|b| b.0.all).unwrap_or(false);
+    let action = if all {
+        "docker.image_prune_all"
+    } else {
+        "docker.image_prune"
+    };
+    let target = if all { "all_unused" } else { "dangling" };
+    let res = state.nodes.prune_docker_images(&node_id, all).await;
+    let status_label = if res.is_ok() { "ok" } else { "error" };
+    let detail = match &res {
+        Ok(out) => summarize_action_output(out),
+        Err(e) => Some(e.public_message()),
+    };
+    let _ = state
+        .nodes
+        .db
+        .record_audit(
+            Some(&auth.user.id),
+            Some(&node_id),
+            action,
+            Some(target),
+            status_label,
+            detail.as_deref(),
+        )
+        .await;
+    let output = res?;
+    Ok(Json(ActionOutputResponse { output }))
+}
+
+#[derive(Deserialize)]
+pub struct RemoveDockerImageBody {
+    pub image_id: String,
+}
+
+pub async fn remove_docker_image(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(node_id): Path<String>,
+    Json(req): Json<RemoveDockerImageBody>,
+) -> Result<Json<ActionOutputResponse>, ApiError> {
+    if !auth.user.can_operate() {
+        return Err(ApiError(CoreError::Forbidden(
+            "operator or admin role required".into(),
+        )));
+    }
+    let res = state
+        .nodes
+        .remove_docker_image(&node_id, &req.image_id)
+        .await;
+    let status_label = if res.is_ok() { "ok" } else { "error" };
+    let detail = match &res {
+        Ok(out) => summarize_action_output(out),
+        Err(e) => Some(e.public_message()),
+    };
+    let _ = state
+        .nodes
+        .db
+        .record_audit(
+            Some(&auth.user.id),
+            Some(&node_id),
+            "docker.image_remove",
+            Some(&req.image_id),
+            status_label,
+            detail.as_deref(),
+        )
+        .await;
+    let output = res?;
+    Ok(Json(ActionOutputResponse { output }))
+}
+
+// --- Host Firewall (UFW / firewalld with SSH anti-lockout) ---
+
+pub async fn get_firewall_status(
+    State(state): State<AppState>,
+    _auth: AuthUser,
+    Path(node_id): Path<String>,
+) -> Result<Json<FirewallStatusDto>, ApiError> {
+    let status = state.nodes.firewall_status(&node_id).await?;
+    Ok(Json(status))
+}
+
+#[derive(Deserialize)]
+pub struct AddFirewallRuleBody {
+    pub port: Option<u16>,
+    pub port_spec: Option<String>,
+    pub proto: String,
+    pub action: String,
+    pub source: Option<String>,
+}
+
+pub async fn add_firewall_rule(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(node_id): Path<String>,
+    Json(req): Json<AddFirewallRuleBody>,
+) -> Result<Json<ActionOutputResponse>, ApiError> {
+    if !auth.user.can_operate() {
+        return Err(ApiError(CoreError::Forbidden(
+            "operator or admin role required".into(),
+        )));
+    }
+    let port_spec = if let Some(spec) = req.port_spec.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        spec.to_string()
+    } else if let Some(p) = req.port {
+        p.to_string()
+    } else {
+        return Err(ApiError(CoreError::Validation(
+            "either port or port_spec is required".into(),
+        )));
+    };
+    let res = state
+        .nodes
+        .firewall_add_rule_ext(
+            &node_id,
+            &port_spec,
+            &req.proto,
+            &req.action,
+            req.source.as_deref(),
+        )
+        .await;
+    let status_label = if res.is_ok() { "ok" } else { "error" };
+    let detail = res.as_ref().err().map(|e| e.public_message());
+    let target_label = match req.source.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(src) => format!("{} {}/{} from {}", req.action, port_spec, req.proto, src),
+        None => format!("{} {}/{}", req.action, port_spec, req.proto),
+    };
+    let _ = state
+        .nodes
+        .db
+        .record_audit(
+            Some(&auth.user.id),
+            Some(&node_id),
+            "firewall.rule_add",
+            Some(&target_label),
+            status_label,
+            detail.as_deref(),
+        )
+        .await;
+    let output = res?;
+    Ok(Json(ActionOutputResponse { output }))
+}
+
+#[derive(Deserialize)]
+pub struct DeleteFirewallRuleBody {
+    pub rule_id: String,
+    pub port_proto: String,
+}
+
+pub async fn delete_firewall_rule(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(node_id): Path<String>,
+    Json(req): Json<DeleteFirewallRuleBody>,
+) -> Result<Json<ActionOutputResponse>, ApiError> {
+    if !auth.user.can_operate() {
+        return Err(ApiError(CoreError::Forbidden(
+            "operator or admin role required".into(),
+        )));
+    }
+    let res = state
+        .nodes
+        .firewall_delete_rule(&node_id, &req.rule_id, &req.port_proto)
+        .await;
+    let status_label = if res.is_ok() { "ok" } else { "error" };
+    let detail = res.as_ref().err().map(|e| e.public_message());
+    let _ = state
+        .nodes
+        .db
+        .record_audit(
+            Some(&auth.user.id),
+            Some(&node_id),
+            "firewall.rule_delete",
+            Some(&req.port_proto),
+            status_label,
+            detail.as_deref(),
+        )
+        .await;
+    let output = res?;
+    Ok(Json(ActionOutputResponse { output }))
+}
+
+// --- Cron Scheduled Tasks (SSH) ---
+
+#[derive(Serialize)]
+pub struct CronListResponse {
+    pub items: Vec<CronJobDto>,
+}
+
+pub async fn list_cron_jobs(
+    State(state): State<AppState>,
+    _auth: AuthUser,
+    Path(node_id): Path<String>,
+) -> Result<Json<CronListResponse>, ApiError> {
+    let items = state.nodes.list_cron_jobs(&node_id).await?;
+    Ok(Json(CronListResponse { items }))
+}
+
+#[derive(Deserialize)]
+pub struct MutateCronBody {
+    pub op: String,
+    pub index: Option<usize>,
+    pub schedule: Option<String>,
+    pub command: Option<String>,
+}
+
+pub async fn mutate_cron_job(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(node_id): Path<String>,
+    Json(req): Json<MutateCronBody>,
+) -> Result<Json<CronListResponse>, ApiError> {
+    if !auth.user.can_operate() {
+        return Err(ApiError(CoreError::Forbidden(
+            "operator or admin role required".into(),
+        )));
+    }
+    let res = state
+        .nodes
+        .mutate_cron(
+            &node_id,
+            &req.op,
+            req.index,
+            req.schedule.as_deref(),
+            req.command.as_deref(),
+        )
+        .await;
+    let status_label = if res.is_ok() { "ok" } else { "error" };
+    let detail = res.as_ref().err().map(|e| e.public_message());
+    let _ = state
+        .nodes
+        .db
+        .record_audit(
+            Some(&auth.user.id),
+            Some(&node_id),
+            &format!("cron.{}", req.op),
+            req.command.as_deref(),
+            status_label,
+            detail.as_deref(),
+        )
+        .await;
+    let items = res?;
+    Ok(Json(CronListResponse { items }))
 }

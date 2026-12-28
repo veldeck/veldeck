@@ -205,8 +205,40 @@ async fn handle_agent_socket(socket: WebSocket, state: AppState) {
         }
         _ = async {
             while let Some(res) = incoming.accept().await {
-                if res.is_err() {
-                    break;
+                match res {
+                    Ok((header, mut ctrl)) => {
+                        if header.kind == StreamKind::Control as i32 {
+                            let nid = node_id.clone();
+                            tokio::spawn(async move {
+                                if let Ok(Ok(msg)) = tokio::time::timeout(
+                                    Duration::from_secs(5),
+                                    read_proto_frame::<_, ControlMessage>(&mut ctrl),
+                                )
+                                .await
+                                    && matches!(
+                                        msg.payload,
+                                        Some(control_message::Payload::EnrollRequest(_))
+                                    )
+                                {
+                                    let _ = write_proto_frame(
+                                        &mut ctrl,
+                                        &ControlMessage {
+                                            seq: msg.seq,
+                                            payload: Some(control_message::Payload::EnrollResponse(
+                                                EnrollResponse {
+                                                    accepted: true,
+                                                    node_id: nid,
+                                                    error_message: String::new(),
+                                                },
+                                            )),
+                                        },
+                                    )
+                                    .await;
+                                }
+                            });
+                        }
+                    }
+                    Err(_) => break,
                 }
             }
         } => {}

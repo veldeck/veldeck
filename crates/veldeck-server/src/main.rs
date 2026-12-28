@@ -2,10 +2,12 @@ use std::path::PathBuf;
 
 use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
-use veldeck_core::crypto::random_token_hex;
 use veldeck_core::{AgentHub, Database, NodeService, Vault};
 use veldeck_server::build_router;
-use veldeck_server::state::{AppState, load_or_create_server_identity};
+use veldeck_server::state::{
+    AppState, default_lan_http_url, ensure_initial_setup_key, load_or_create_server_identity,
+    remove_initial_setup_key,
+};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -19,8 +21,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let bind_addr = std::env::var("VELDECK_BIND").unwrap_or_else(|_| "0.0.0.0:8080".to_string());
     let data_dir =
         PathBuf::from(std::env::var("VELDECK_DATA_DIR").unwrap_or_else(|_| "./data".to_string()));
-    let public_url =
-        std::env::var("VELDECK_PUBLIC_URL").unwrap_or_else(|_| format!("http://{bind_addr}"));
+    let bind_port: u16 = bind_addr
+        .rsplit_once(':')
+        .and_then(|(_, p)| p.parse::<u16>().ok())
+        .unwrap_or(8080);
+    let public_url = std::env::var("VELDECK_PUBLIC_URL")
+        .ok()
+        .map(|s| s.trim().trim_end_matches('/').to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| default_lan_http_url(bind_port, &format!("http://{bind_addr}")));
     let secure_cookie = public_url.starts_with("https://");
 
     let db = Database::connect(&data_dir.join("veldeck.db")).await?;
@@ -28,23 +37,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let vault = Vault::load_or_create(&data_dir.join("master.key"))?;
     let server_identity = load_or_create_server_identity(&data_dir.join("server_identity.key"))?;
+    let setup_key_path = data_dir.join("initial_setup_key.txt");
 
     let admin_user = std::env::var("VELDECK_ADMIN_USER").unwrap_or_else(|_| "admin".to_string());
-    let (admin_pass, generated) = match std::env::var("VELDECK_ADMIN_PASSWORD") {
-        Ok(p) if !p.trim().is_empty() => (p, false),
-        _ => (random_token_hex(12), true),
-    };
-
-    if db.ensure_bootstrap_admin(&admin_user, &admin_pass).await? {
-        if generated {
-            eprintln!("========================================================");
-            eprintln!("Veldeck bootstrap admin created (shown once):");
-            eprintln!("  Username: {admin_user}");
-            eprintln!("  Password: {admin_pass}");
-            eprintln!("========================================================");
-        } else {
+    if let Ok(pass) = std::env::var("VELDECK_ADMIN_PASSWORD")
+        && !pass.trim().is_empty()
+    {
+        if db.ensure_bootstrap_admin(&admin_user, &pass).await? {
             tracing::info!(username = %admin_user, "bootstrap admin account initialized");
         }
+        remove_initial_setup_key(&setup_key_path);
+    } else if !db.has_real_admin().await? {
+        ensure_initial_setup_key(&setup_key_path)?;
+        eprintln!("========================================================");
+        eprintln!("Veldeck initialization key persisted (until setup completes):");
+        eprintln!("  File: {}", setup_key_path.display());
+        eprintln!("========================================================");
+    } else {
+        remove_initial_setup_key(&setup_key_path);
     }
 
     let state = AppState {
@@ -52,8 +62,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         server_identity,
         public_url: public_url.clone(),
         local_bearer_token: std::env::var("VELDECK_LOCAL_TOKEN").ok(),
+        desktop_local_mode: false,
         secure_cookie,
         backups_dir: data_dir.join("backups"),
+        setup_key_path,
     };
 
     tracing::info!(

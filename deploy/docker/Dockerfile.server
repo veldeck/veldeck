@@ -6,23 +6,28 @@ RUN npm ci
 COPY apps/web ./
 RUN npm run build
 
-# Stage 2: Build Rust control plane (embeds apps/web/dist)
+# Stage 2: Build Rust control plane (embeds apps/web/dist) and static-linked/runtime agent binary
 FROM rust:1.86-slim-bookworm AS rust-builder
 WORKDIR /src
 RUN apt-get update -qq && apt-get install -y -qq pkg-config && rm -rf /var/lib/apt/lists/*
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
 COPY --from=web-builder /src/apps/web/dist ./apps/web/dist
-RUN cargo build --release -p veldeck-server
+RUN cargo build --release -p veldeck-server -p veldeck-agent
 
 # Stage 3: Minimal runtime image
 FROM debian:bookworm-slim
+ARG TARGETARCH=amd64
 RUN apt-get update -qq && apt-get install -y -qq ca-certificates && rm -rf /var/lib/apt/lists/*
 RUN useradd --system --home /var/lib/veldeck --create-home veldeck
 COPY --from=rust-builder /src/target/release/veldeck-server /usr/local/bin/veldeck-server
+RUN mkdir -p /usr/local/share/veldeck/agents
+COPY --from=rust-builder /src/target/release/veldeck-agent /usr/local/share/veldeck/agents/veldeck-agent-linux-${TARGETARCH}
+RUN chmod 0755 /usr/local/share/veldeck/agents/veldeck-agent-linux-${TARGETARCH}
 USER veldeck
 WORKDIR /var/lib/veldeck
 ENV VELDECK_BIND=0.0.0.0:8080
 ENV VELDECK_DATA_DIR=/var/lib/veldeck
+ENV VELDECK_AGENT_BIN_DIR=/usr/local/share/veldeck/agents
 EXPOSE 8080
 ENTRYPOINT ["/usr/local/bin/veldeck-server"]

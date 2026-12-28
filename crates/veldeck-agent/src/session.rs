@@ -39,7 +39,7 @@ pub enum SessionError {
 
 /// Run the persistent outbound agent loop with exponential backoff and jitter
 /// until `shutdown` resolves.
-pub async fn run_agent_loop<F>(config: AgentConfig, identity: IdentityKeypair, shutdown: F)
+pub async fn run_agent_loop<F>(mut config: AgentConfig, identity: IdentityKeypair, shutdown: F)
 where
     F: std::future::Future<Output = ()>,
 {
@@ -52,7 +52,7 @@ where
                 eprintln!("[veldeck-agent] shutdown signal received, stopping");
                 break;
             }
-            res = run_session_once(&config, &identity) => {
+            res = run_session_once_mut(&mut config, &identity) => {
                 match res {
                     Ok(()) => {
                         eprintln!("[veldeck-agent] session closed by control plane; reconnecting");
@@ -82,6 +82,14 @@ where
 /// inbound streams until the connection terminates.
 pub async fn run_session_once(
     config: &AgentConfig,
+    identity: &IdentityKeypair,
+) -> Result<(), SessionError> {
+    let mut owned = config.clone();
+    run_session_once_mut(&mut owned, identity).await
+}
+
+async fn run_session_once_mut(
+    config: &mut AgentConfig,
     identity: &IdentityKeypair,
 ) -> Result<(), SessionError> {
     let (ws_stream, _http_resp) = tokio_tungstenite::connect_async(&config.server_url).await?;
@@ -143,6 +151,7 @@ pub async fn run_session_once(
         match reply.payload {
             Some(control_message::Payload::EnrollResponse(resp)) if resp.accepted => {
                 eprintln!("[veldeck-agent] enrolled as node_id={}", resp.node_id);
+                config.enroll_token = None;
             }
             Some(control_message::Payload::EnrollResponse(resp)) => {
                 return Err(SessionError::EnrollmentRejected(resp.error_message));

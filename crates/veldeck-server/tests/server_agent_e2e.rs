@@ -38,8 +38,10 @@ async fn real_agent_enrolls_into_real_server_and_serves_metrics_files_pty() {
         server_identity: server_id,
         public_url: format!("http://{addr}"),
         local_bearer_token: Some(local_token.clone()),
+        desktop_local_mode: false,
         secure_cookie: false,
         backups_dir: backup_dir.clone(),
+        setup_key_path: backup_dir.join("initial_setup_key.txt"),
     };
 
     let app = build_router(state.clone());

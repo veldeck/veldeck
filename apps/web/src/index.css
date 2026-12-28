@@ -10,8 +10,47 @@ body,
 #root {
   height: 100%;
   margin: 0;
+  overflow: hidden;
+}
+
+.desktop-shell {
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.desktop-shell input,
+.desktop-shell textarea,
+.desktop-shell pre,
+.desktop-shell code,
+.desktop-shell .selectable,
+.desktop-shell .xterm,
+.desktop-shell .xterm * {
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(113, 113, 122, 0.35);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(161, 161, 170, 0.55);
 }
 
 .xterm {
   padding: 8px;
+}
+
+.stable-scroll {
+  scrollbar-gutter: stable;
 }
